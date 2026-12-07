@@ -27,7 +27,7 @@ There are three activities: corruption, training, and generation. We specify the
 
 We start with MNIST digits and transfer the same mechanism to ShapeNet chair point clouds. No prior study of VAEs or stochastic differential equations is required.
 
-## 1. Intuition: use an easy corruption process to design a learning task
+## 1. The diffusion learning task
 
 Imagine a clear handwritten 3.
 
@@ -45,7 +45,7 @@ After training, combine these judgments into a process that takes noise to digit
 
 **The corruption rule is fixed; the network learns the information needed to generate in the opposite direction.**
 
-## 2. Forward process: turn a digit into noise
+## 2. Forward corruption
 
 Let $x_0$ be a clean image and $x_t$ its state at noise level $t$. Larger $t$ means stronger corruption.
 
@@ -72,7 +72,7 @@ We arrange for $\bar\alpha_t$ to decrease with time. The image dominates initial
 
 For MNIST, both $x_0$ and $\epsilon$ are $28\times28$ arrays. Each pixel receives its own noise value. This attenuates signal and adds random variation, rather than simply blurring an image.
 
-## 3. Reverse process: what does the network predict?
+## 3. Denoising network inputs and outputs
 
 We want to move from $x_t$ to a slightly cleaner $x_{t-1}$. A common approach predicts the noise in the corruption equation:
 
@@ -82,13 +82,24 @@ $$
 
 The network receives a noisy image and its time. Its output has the same shape as the image and estimates noise at each pixel.
 
+Separate the network from random sampling: with fixed parameters, inputs, and inference settings, the denoiser normally returns a deterministic array. It neither draws fresh noise at its output nor directly returns an image density value. The program draws training noise; the sampler decides whether generation introduces additional random draws.
+
 Time matters because a mildly corrupted digit and nearly pure static require different adjustments. It tells the network how much original signal remains trustworthy.
 
 A sampler converts the prediction into an update to $x_{t-1}$. At the new state, predict again and take another step.
 
 Denoising does not mean simply computing $x_t-\hat\epsilon$: the forward process also scales the signal, and update coefficients depend on time. The [mathematical article]({{ '/en/denoising-diffusion/' | relative_url }}) supplies the complete rule.
 
-## 4. Training: the noise we added supplies the answer
+If the original noise were known, we could solve the forward equation for the clean image. Substituting the network prediction gives an estimate:
+
+$$
+\hat x_0=\frac{x_t-\sqrt{1-\bar\alpha_t}\,\hat\epsilon}
+{\sqrt{\bar\alpha_t}}.
+$$
+
+For one pixel, suppose the signal and noise coefficients are $0.8$ and $0.6$, the current value is $0.7$, and predicted noise is $0.1$. The clean-value estimate is $(0.7-0.6\times0.1)/0.8=0.8$. This connects noise prediction directly to image estimation. **Estimating the clean endpoint and sampling one reverse step are different operations.** Under strong corruption, the estimate remains uncertain, so generation repeatedly predicts and updates.
+
+## 4. The noise-prediction objective
 
 No manual repair labels are needed. The program knows the noise it just sampled.
 
@@ -113,7 +124,7 @@ In words:
 
 Different times and noise draws turn one clean image into many training inputs. Each example needs only one sampled time, rather than an entire corruption chain. One network shares parameters across times.
 
-## 5. Generation: start without an original image
+## 5. Generating new samples from noise
 
 After training:
 
@@ -140,7 +151,7 @@ There is no original image waiting to be recovered. The initial noise is new; th
 
 Structure and detail often emerge progressively, but assigning only outlines to particular steps and only detail to others is not a strict rule.
 
-## 6. Why can noise prediction teach generation?
+## 6. Noise prediction and the data distribution
 
 This is the central conceptual question.
 
@@ -152,9 +163,25 @@ Strong corruption admits several explanations. The network generally cannot reco
 
 Why does that average not turn every generated digit into the same gray image? Because the estimate is used inside an evolving sampling process. Each update changes the input, and the next prediction changes with it. Many local updates produce a sample, rather than one regression directly from strong noise to a clean image.
 
+The average is over **possible sources of the same noisy input**. Different inputs produce different averages. Two surviving loops give an 8 more weight than a 1; after an update, the next prediction uses the changed image.
+
+<details class="generative-details" markdown="1">
+<summary>The conditional mean as the optimal squared-error prediction</summary>
+
+Fix the observed $x_t,t$ and write $m=\mathbb E[\epsilon\mid x_t,t]$. Expanding the square for any prediction $a$, with $\mathbb E[\epsilon-m\mid x_t,t]=0$, gives
+
+$$
+\mathbb E[\|\epsilon-a\|^2\mid x_t,t]
+=\mathbb E[\|\epsilon-m\|^2\mid x_t,t]+\|a-m\|^2.
+$$
+
+The first term is uncertainty inherent in the input. Only the second depends on the prediction, so $a=m$ is optimal. Substitution into the clean-image estimate gives $\hat x_0=\mathbb E[x_0\mid x_t,t]$. Returning that mean image directly can blur the result; diffusion sampling uses a sequence of reverse transitions at different noise levels.
+
+</details>
+
 More formally, noise prediction can be converted to the log-density gradient of the noisy distribution, called the score. It supplies data-dependent information for generation. The [continuous-time article]({{ '/en/score-based-models/' | relative_url }}) develops this connection after the basic procedure is understood.
 
-## 7. Conditioning: request a digit 3
+## 7. Conditional generation and classifier-free guidance
 
 An unconditional model learns to generate MNIST-like images without knowing which digit is wanted. Introduce a condition $c$:
 
@@ -168,7 +195,7 @@ Training supplies a condition with each real example. Generation holds the desir
 
 Classifier-Free Guidance (CFG) randomly drops conditions during training, allowing conditional and unconditional predictions. Sampling strengthens the direction between them. Stronger guidance changes diversity and detail as well as condition adherence.
 
-## 8. Latent diffusion: compress before generating
+## 8. Latent diffusion and autoencoders
 
 High-resolution images contain many pixels, making repeated network evaluation expensive. Latent diffusion first compresses an image with an autoencoder:
 
@@ -182,7 +209,7 @@ The diffusion model processes a compact representation $h$, and the decoder conv
 
 MNIST is small enough for direct pixel-space practice. Latent diffusion adds a representation stage to the same learning procedure.
 
-## 9. Transfer the mechanism to ShapeNet chairs
+## 9. Diffusion on point clouds
 
 Sample 2048 surface points from each chair mesh. One example becomes $x_0\in\mathbb R^{2048\times3}$. Replace each pixel with each point's three coordinates; the corruption equation and noise MSE remain applicable.
 
@@ -194,7 +221,7 @@ The network receives the noisy cloud and time, returning a noise array of the sa
 
 Generation starts from a new $2048\times3$ Gaussian array and produces a chair point cloud. Diffusion over shape latents can instead feed a decoder for a signed distance function (SDF), followed by mesh extraction. The [geometry article]({{ '/en/generative-geometry/' | relative_url }}) develops that pipeline.
 
-## 10. Compare VAE, GAN, diffusion, and Flow Matching
+## 10. Comparison with other generative methods
 
 Compare their mechanisms first:
 
@@ -211,6 +238,6 @@ The core chain is:
 
 > **Corruption creates controllable learning tasks, noise prediction learns data regularities, and repeated sampling updates turn fresh noise into new samples.**
 
-Continue with the [compact mathematical derivation]({{ '/en/denoising-diffusion/' | relative_url }}) to align this procedure with forward distributions, reverse means, and sampling equations.
+Continue with [DDPM training objectives and reverse sampling]({{ '/en/denoising-diffusion/' | relative_url }}) to align this procedure with forward distributions, reverse means, and sampling equations.
 
-**References and provenance.** The narrative order draws on the reader-supplied [DeepSeek answer](https://chat.deepseek.com/share/ommd8ohmqvu2lxjvpo), with independently organized MNIST and ShapeNet explanations. Technical sources: [DDPM](https://arxiv.org/abs/2006.11239), [Classifier-Free Diffusion Guidance](https://arxiv.org/abs/2207.12598), [Latent Diffusion Models](https://arxiv.org/abs/2112.10752), and [ShapeNet](https://arxiv.org/abs/1512.03012). MNIST uses binarized test inputs mapped to $[-1,1]$; the chair is procedural. Both figures only illustrate forward corruption. Papers and datasets retain their respective rights.
+**References and provenance.** Exposition draws on the reader-supplied [DeepSeek diffusion conversation](https://chat.deepseek.com/share/3sy3gr26x797wwf1zc), with independently organized MNIST and ShapeNet explanations. Technical sources: [DDPM](https://arxiv.org/abs/2006.11239), [Classifier-Free Diffusion Guidance](https://arxiv.org/abs/2207.12598), [Latent Diffusion Models](https://arxiv.org/abs/2112.10752), and [ShapeNet](https://arxiv.org/abs/1512.03012). MNIST uses binarized test inputs mapped to $[-1,1]$; the chair is procedural. Both figures only illustrate forward corruption. Papers and datasets retain their respective rights.

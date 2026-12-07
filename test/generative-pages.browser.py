@@ -36,6 +36,12 @@ def inspect_html():
             assert content is not None, path
             assert content.select_one("h2"), path
             assert not content.select("p > details"), f"collapsed derivation escaped its block: {path}"
+            for detail in content.select("details.generative-details"):
+                assert detail.find(recursive=False).name == "summary", f"missing derivation label: {path}"
+                assert detail.select_one("summary").get_text(strip=True), path
+                assert not detail.has_attr("open"), f"derivation starts expanded: {path}"
+                assert detail.select_one("p"), f"derivation body escaped its details: {path}"
+                assert not detail.select("h2, h3, [data-generative]"), f"main content hidden in details: {path}"
             assert "{%" not in str(content) and "{{" not in str(content), f"Liquid did not render: {path}"
             other = "en" if lang == "zh" else "zh"
             assert content.select_one(f'a[href="/{other}/{slug}/"]'), f"language switch: {path}"
@@ -74,6 +80,9 @@ def main():
                     page.locator("details.generative-details").evaluate_all("nodes => nodes.forEach(d => d.open = true)")
                     assert not page.evaluate("document.documentElement.scrollWidth > innerWidth + 1"), f"expanded details: {context}"
                     assert page.locator("mjx-merror, [data-mjx-error]").count() == 0, context
+                    if lang == "zh" and slug in ("denoising-diffusion", "score-based-models"):
+                        page.locator("details.generative-details").last.screenshot(
+                            path=str(screenshots / f"{slug}-derivation-{width}.png"))
                     page.locator("details.generative-details").evaluate_all("nodes => nodes.forEach(d => d.open = false)")
                     issues = page.locator("[data-generative]").evaluate_all("""figures => figures.flatMap(f => {
                       const problems = [];

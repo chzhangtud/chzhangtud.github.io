@@ -1,5 +1,5 @@
 ---
-title: "Geometry Generation: ShapeNet Chairs as Point Clouds or Fields"
+title: "Geometry Generation: Point Clouds, Latent Generation, and SDF Decoding"
 date: 2026-11-03
 lang: en
 permalink: /en/generative-geometry/
@@ -23,7 +23,7 @@ Apply [DDPM]({{ '/en/denoising-diffusion/' | relative_url }}) and [Flow Matching
 
 Start with point clouds, then extend to geometric fields. The main distinction is how one complete sample is represented.
 
-## 1. One example is one chair
+## 1. Point-cloud representation and preprocessing
 
 Sample $N=2048$ points by triangle area from each chair mesh. Apply consistent orientation, centering, and scaling to obtain $y\in\mathbb R^{N\times3}$. A batch is `[B,N,3]`.
 
@@ -35,7 +35,7 @@ The real Stanford Bunny below illustrates coordinate corruption using the same p
 
 Increasing noise thickens the surface into a cloud and obscures thin ears. Diffusion training learns to organize such coordinates across many shapes and noise levels.
 
-## 2. Train noise prediction or velocity prediction
+## 2. Noise prediction and velocity regression on point clouds
 
 The same clean chairs $y$ support either objective:
 
@@ -51,7 +51,9 @@ Both outputs have shape $N\times3$. The network processes the whole chair: decid
 
 Row order has no geometric meaning, so a point-cloud field should generally be permutation equivariant. Reordering input points should reorder output vectors consistently, preserving the correspondence needed for per-point updates.
 
-## 3. Turn a Gaussian cloud into a new shape
+For a row-permutation matrix $P$, FM requires $v_\theta(Px,t)=P\,v_\theta(x,t)$. Applying the same $P$ to $y,z$ reorders both the training input and target velocity consistently, leaving squared error unchanged. This respects unordered geometry while supplying an update for each current point.
+
+## 3. Sampling new shapes from Gaussian point clouds
 
 For FM, draw $x(0)\sim\mathcal N(0,I_{3N})$ and repeatedly update
 
@@ -65,7 +67,7 @@ The network has no target chair during generation. It arranges coordinates using
 
 **A point cloud has no triangle connectivity.** To obtain a mesh, apply surface reconstruction. For a continuous representation from which a surface can be extracted, consider a geometric field.
 
-## 4. Generate SDFs through shape latents
+## 4. Shape autoencoders, latent generation, and SDFs
 
 A Signed Distance Function (SDF) maps a query position $r\in\mathbb R^3$ to signed distance. With negative values inside, the surface is its zero level set:
 
@@ -84,9 +86,32 @@ The generated object is **the field of an entire shape**, not one distance query
 
 For FM, use $h_t=(1-t)z+t h$ with target $h-z$. **Motion happens in shape latent space; the decoder supplies the surface.** This is the same division of labor used when moving image diffusion from pixels to a latent representation.
 
+<details class="generative-details" markdown="1">
+<summary>Separate objectives for SDF reconstruction and latent generation</summary>
+
+Let $d_y(r)$ denote the training shape's reference signed distance at query point $r$. A basic autoencoder reconstruction objective is
+
+$$
+L_{\mathrm{SDF}}=\mathbb E_{y,r}
+\left[\left|D(E(y),r)-d_y(r)\right|\right].
+$$
+
+Queries should cover the surface neighborhood and surrounding space; practical designs can add distance truncation or regularization. This objective teaches the decoder to reconstruct a field from a shape code.
+
+Next freeze $E,D$, set $h=E(y)$, and train the latent velocity network:
+
+$$
+L_{\mathrm{latent}}=\mathbb E_{y,z,t}
+\left[\|v_\theta((1-t)z+tE(y),t)-(E(y)-z)\|^2\right].
+$$
+
+Noise $z$ has the same shape as the latent, whose scale must also be handled consistently. This second objective learns the distribution of shape codes. After generating a new code, $D(h_{\mathrm{new}},r)$ supplies a field for zero-level extraction. The two networks have different tasks and different objectives.
+
+</details>
+
 Decoder error, query resolution, and surface extraction affect the final mesh. Non-watertight input meshes also need an explicit policy for inside/outside signs. This is an implementable teaching pipeline, not a claim that a trained ShapeNet SDF model is included here.
 
-## 5. Condition generation on what you want
+## 5. Conditional generation and shape completion
 
 Unconditional generation only asks for a plausible chair. To complete a partial scan $c$, condition the network:
 
@@ -100,7 +125,7 @@ During training, a full chair supplies the target and a simulated visible surfac
 
 Categories, text, or images can also be encoded as conditions. A class embedding is a direct option when only category control is needed. The condition specifies the request while the noise or velocity objective trains generation.
 
-## 6. Check geometry and diversity
+## 6. Geometry quality, Chamfer distance, and diversity
 
 Rotate the camera to inspect the seat, legs, hidden surfaces, and outliers. Examine many samples to see whether backs and leg types vary. For SDFs, inspect extracted meshes for holes, self-intersections, and lost thin parts.
 
@@ -115,7 +140,7 @@ $$
 Nearest-point distances expose positional errors, but do not inspect triangle connectivity and can miss density differences caused by duplicates. A distance for one sample also cannot establish diversity of a generated distribution.
 
 <details class="generative-details" markdown="1">
-<summary>Geometry detail: why can interpolation between valid endpoints look strange?</summary>
+<summary>The effect of point correspondence on interpolation geometry</summary>
 
 Array interpolation pairs row $i$ at the start with row $i$ at the end. Shuffling that correspondence can send intermediate points through the interior. This matters for shape deformation and interpolation. Noise-to-shape CFM can use random pairing without semantic correspondence across chairs.
 
